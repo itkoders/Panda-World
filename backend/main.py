@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl
@@ -12,6 +13,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, String, DateTime, LargeBinary, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo, Update
+from telegram.ext import Application as TelegramApplication, CommandHandler, ContextTypes
 
 BASE_DIR = Path(__file__).resolve().parent
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'panda_world.db'}")
@@ -61,7 +64,33 @@ class Media(Base):
 
 Base.metadata.create_all(engine)
 
-app = FastAPI(title="Panda World API", version="1.0.0")
+async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    webapp_url = os.getenv("WEBAPP_URL", "https://panda-world.onrender.com")
+    keyboard = [[InlineKeyboardButton("🐼 Panda World'ni ochish", web_app=WebAppInfo(url=webapp_url))]]
+    await update.message.reply_text(
+        "Assalomu alaykum! 🐼\\nPanda World — virtual muzey va shaxsiy taklifnomalar olami.\\n\\nBoshlash uchun ilovani oching:",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+    )
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    telegram_app = None
+    if BOT_TOKEN:
+        telegram_app = TelegramApplication.builder().token(BOT_TOKEN).build()
+        telegram_app.add_handler(CommandHandler("start", start_command))
+        await telegram_app.initialize()
+        await telegram_app.start()
+        await telegram_app.updater.start_polling()
+        app.state.telegram_bot = "running"
+    else:
+        app.state.telegram_bot = "waiting_for_bot_token"
+    yield
+    if telegram_app:
+        await telegram_app.updater.stop()
+        await telegram_app.stop()
+        await telegram_app.shutdown()
+
+app = FastAPI(title="Panda World API", version="1.0.0", lifespan=lifespan)
 origins = [x.strip() for x in os.getenv("CORS_ORIGINS", "https://panda-world.onrender.com").split(",") if x.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -122,7 +151,7 @@ def health():
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
-        return {"ok": True, "database": "connected", "service": "panda-world-api"}
+        return {"ok": True, "database": "connected", "telegram_bot": getattr(app.state, "telegram_bot", "unknown"), "service": "panda-world-api"}
     except Exception as exc:
         raise HTTPException(503, f"Database connection failed: {type(exc).__name__}")
 
