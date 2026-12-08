@@ -84,10 +84,9 @@ class GuestIn(BaseModel):
     names: list[str] = Field(min_length=1, max_length=200)
 
 def telegram_user_id(init_data: str | None) -> str:
-    # Before the bot token is configured, the API remains in shared demo mode.
-    # Set BOT_TOKEN in Render before inviting real users.
+    # Never expose shared demo data on the public production API.
     if not BOT_TOKEN:
-        return "demo"
+        raise HTTPException(503, "Bot hali ulanmagan. Render Environment bo‘limida BOT_TOKEN sozlang.")
     if not init_data:
         raise HTTPException(401, "Telegram orqali qayta kiring")
     try:
