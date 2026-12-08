@@ -1,0 +1,11 @@
+{
+  "name": "Panda World",
+  "short_name": "Panda World",
+  "description": "Virtual muzey va shaxsiy taklifnomalar",
+  "lang": "uz",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#eaf5ff",
+  "theme_color": "#eaf5ff",
+  "icons": []
+}
