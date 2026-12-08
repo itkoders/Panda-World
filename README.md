@@ -1,36 +1,49 @@
 # 🐼 Panda World
 
-Panda World — Telegram Bot + Mini App uchun virtual muzey va shaxsiy taklifnomalar platformasi. Interfeys o‘zbek lotin tilida, qishki ko‘k-oq glassmorphism uslubida.
+Panda World — Telegram Mini App orqali ishlaydigan 3D interaktiv taklifnoma va virtual muzey platformasi. Interfeys o‘zbek lotin tilida, qishki ko‘k-oq glassmorphism uslubida.
 
-## Ishlayotgan qismlar
-- Mobilga mos Mini App interfeysi va 10 ta tayyor dizayn.
-- FastAPI backend va PostgreSQL ulanishi (Render Blueprint orqali).
-- Taklifnomalarni foydalanuvchi hisobiga bog‘lash.
+## 3D taklifnoma
+- Three.js yordamida yaratilgan 3D marosim zali: pol, ustunlar, bezaklar, gullar va yumshoq yorug‘lik.
+- Geometriyalardan yig‘ilgan 3D panda: bosh, quloq, ko‘z, tana va oyoq-qo‘llar animatsiyasi.
+- Pandaga bosilganda salomlashish animatsiyasi; sensorli ekran bilan sahna ko‘rinishini burish.
+- Taklifnoma yaratish: tadbir turi, zal uslubi, sarlavha, ismlar, sana, vaqt va manzil.
 - Har bir mehmon uchun alohida tokenli taklif havolasi.
-- Foto/video fayllarni PostgreSQL ichida saqlash (har biri 10 MB gacha).
-- Telegram `/start` komandasi va Mini App tugmasi — bot API xizmatida `BOT_TOKEN` sozlangach ishga tushadi.
-- Telegram WebApp `initData` imzosi tekshiriladi; token sozlanmaguncha API taklifnoma amallarini rad etadi.
+- Mehmon qatnashishini tasdiqlashi, rad etishi yoki javobni keyinga qoldirishi mumkin.
+- Tadbir sanasigacha jonli hisoblagich.
+- Telefon ekranlariga moslashuvchan ko‘rinish va PWA keshi.
 
-## Render sozlamalari
-`render.yaml` API xizmatini va `panda-world-db` PostgreSQL bazasini bog‘laydi.
-- API: https://panda-world-api.onrender.com
+## Virtual muzey
+- Muzey yaratish va tavsif kiritish.
+- Foto/video eksponatlarni joylash (har biri 10 MB gacha).
+- Har bir muzey uchun ommaviy ulashish havolasi.
+- Media PostgreSQL bazasida saqlanadi.
+
+## Texnologiyalar
+- Frontend: HTML, CSS, JavaScript, Three.js.
+- Backend: FastAPI, SQLAlchemy, PostgreSQL.
+- Telegram: Telegram WebApp initData imzosini tekshirish.
+- Hosting: Render static site + API web service.
+
+## Render manzillari
 - Mini App: https://panda-world.onrender.com
+- API: https://panda-world-api.onrender.com
 - Health: https://panda-world-api.onrender.com/api/health
 - API hujjatlari: https://panda-world-api.onrender.com/docs
 
-Render'da API xizmatining Environment bo‘limiga maxfiy `BOT_TOKEN` qiymatini BotFather'dan olingan token bilan kiriting. Tokenni GitHub yoki chatga joylamang. `WEBAPP_URL` qiymati `https://panda-world.onrender.com` bo‘lishi kerak. Token saqlangach API xizmatini redeploy qiling. Bot polling shu API jarayoni ichida ishlaydi.
+## Render sozlamalari
+API xizmatining Environment bo‘limida maxfiy BOT_TOKEN qiymati va WEBAPP_URL=https://panda-world.onrender.com bo‘lishi kerak. Tokenni GitHub yoki chatga joylamang. Telegram bot API jarayonida polling orqali ishlaydi. Agar bot boshqa serverda ham polling qilayotgan bo‘lsa, Telegram Conflict xatosi chiqishi mumkin — bir token bilan faqat bitta polling jarayoni ishlashi kerak.
+
+DATABASE_URL Render PostgreSQL bilan bog‘lanadi. CORS_ORIGINS qiymati Mini App domeniga mos bo‘lishi kerak.
 
 ## Lokal ishga tushirish
 Python 3.11+:
+
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 uvicorn backend.main:app --reload
-``
+```
 
-`.env` faylida `DATABASE_URL`, `BOT_TOKEN` va `WEBAPP_URL` ni sozlang. Telegram orqali ishlatishda HTTPS Mini App manzili talab qilinadi.
-
-## Eslatma
-Render Free xizmatlari uyqu rejimiga o‘tishi va free PostgreSQL muddati tugashi mumkin. Media fayllar PostgreSQL'da saqlanadi; 1 GB bazaning joyini kuzatib boring. Panda hozircha interfeysdagi emoji-illustratsiya; haqiqiy 3D model va to‘liq muzey muharriri keyingi bosqichda qo‘shiladi.
+Three.js brauzerda CDN orqali yuklanadi; 3D sahna internet aloqasini talab qiladi.
