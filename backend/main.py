@@ -44,6 +44,7 @@ class Invitation(Base):
     names: Mapped[str] = mapped_column(String(160), default="")
     event_date: Mapped[str] = mapped_column(String(40), default="")
     place: Mapped[str] = mapped_column(String(300), default="")
+    panda_style: Mapped[str] = mapped_column(String(40), default="classic")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 class Guest(Base):
@@ -89,6 +90,12 @@ class Exhibit(Base):
     data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
 
 Base.metadata.create_all(engine)
+# Safe additive migration for databases created by earlier Panda World versions.
+try:
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE invitations ADD COLUMN panda_style VARCHAR(40) DEFAULT 'classic'"))
+except Exception:
+    pass
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     webapp_url = os.getenv("WEBAPP_URL", "https://panda-world.onrender.com")
@@ -134,6 +141,7 @@ class InvitationIn(BaseModel):
     names: str = Field(default="", max_length=160)
     event_date: str = Field(default="", max_length=40)
     place: str = Field(default="", max_length=300)
+    panda_style: str = Field(default="classic", pattern="^(classic|winter|royal|birthday|wedding|explorer)$")
 
 class GuestIn(BaseModel):
     names: list[str] = Field(min_length=1, max_length=200)
@@ -169,7 +177,7 @@ def pack(item: Invitation):
     return {
         "id": item.id, "event_type": item.event_type, "theme": item.theme,
         "title": item.title, "names": item.names, "event_date": item.event_date,
-        "place": item.place, "created_at": item.created_at.isoformat(),
+        "place": item.place, "panda_style": getattr(item, "panda_style", "classic"), "created_at": item.created_at.isoformat(),
     }
 
 @app.get("/")
