@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Header, Query
+from fastapi import FastAPI, HTTPException, UploadFile, File, Header, Query, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -61,6 +61,24 @@ class Media(Base):
     content_type: Mapped[str] = mapped_column(String(80))
     data: Mapped[bytes] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+class Museum(Base):
+    __tablename__ = "museums"
+    id: Mapped[str] = mapped_column(String(12), primary_key=True, default=lambda: uuid4().hex[:8])
+    owner_telegram_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str] = mapped_column(String(1000), default="")
+    access_token: Mapped[str] = mapped_column(String(40), unique=True, index=True, default=lambda: uuid4().hex)
+
+class Exhibit(Base):
+    __tablename__ = "exhibits"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
+    museum_id: Mapped[str] = mapped_column(String(12), index=True)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(String(1000), default="")
+    filename: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    content_type: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
 
 Base.metadata.create_all(engine)
 
@@ -246,3 +264,74 @@ def get_media(media_id: str):
         if not media:
             raise HTTPException(404, "Media topilmadi")
         return Response(content=media.data, media_type=media.content_type, headers={"Cache-Control": "public, max-age=86400"})
+
+
+class MuseumIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=1000)
+
+def pack_museum(item: Museum):
+    return {"id": item.id, "name": item.name, "description": item.description, "token": item.access_token}
+
+def pack_exhibit(item: Exhibit):
+    return {"id": item.id, "title": item.title, "description": item.description,
+            "media_url": f"/api/museum-media/{item.id}" if item.data else None,
+            "content_type": item.content_type}
+
+@app.post("/api/museums", status_code=201)
+def create_museum(payload: MuseumIn, x_telegram_init_data: str | None = Header(default=None)):
+    owner_id = telegram_user_id(x_telegram_init_data)
+    with SessionLocal() as db:
+        item = Museum(owner_telegram_id=owner_id, name=payload.name.strip(), description=payload.description.strip())
+        db.add(item); db.commit(); db.refresh(item)
+        return pack_museum(item)
+
+@app.get("/api/museums")
+def list_museums(x_telegram_init_data: str | None = Header(default=None)):
+    owner_id = telegram_user_id(x_telegram_init_data)
+    with SessionLocal() as db:
+        items = db.scalars(select(Museum).where(Museum.owner_telegram_id == owner_id).order_by(Museum.id.desc())).all()
+        return [pack_museum(x) for x in items]
+
+@app.post("/api/museums/{museum_id}/exhibits", status_code=201)
+async def add_exhibit(museum_id: str, title: str = Form(..., max_length=120),
+    description: str = Form("", max_length=1000), file: UploadFile | None = File(default=None),
+    x_telegram_init_data: str | None = Header(default=None)):
+    owner_id = telegram_user_id(x_telegram_init_data)
+    data = None; filename = None; content_type = None
+    if file and file.filename:
+        allowed = {"image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"}
+        if file.content_type not in allowed: raise HTTPException(415, "Faqat JPG, PNG, WEBP yoki MP4/WEBM fayl yuklang")
+        data = await file.read(UPLOAD_LIMIT + 1)
+        if len(data) > UPLOAD_LIMIT: raise HTTPException(413, "Fayl hajmi 10 MB dan oshmasin")
+        filename = (file.filename or "media")[:180]; content_type = file.content_type
+    with SessionLocal() as db:
+        museum = db.scalar(select(Museum).where(Museum.id == museum_id, Museum.owner_telegram_id == owner_id))
+        if not museum: raise HTTPException(404, "Muzey topilmadi")
+        item = Exhibit(museum_id=museum_id, title=title.strip(), description=description.strip(),
+                       filename=filename, content_type=content_type, data=data)
+        db.add(item); db.commit(); db.refresh(item)
+        return pack_exhibit(item)
+
+@app.get("/api/museums/{museum_id}/exhibits")
+def list_museum_exhibits(museum_id: str, x_telegram_init_data: str | None = Header(default=None)):
+    owner_id = telegram_user_id(x_telegram_init_data)
+    with SessionLocal() as db:
+        museum = db.scalar(select(Museum).where(Museum.id == museum_id, Museum.owner_telegram_id == owner_id))
+        if not museum: raise HTTPException(404, "Muzey topilmadi")
+        return [pack_exhibit(x) for x in db.scalars(select(Exhibit).where(Exhibit.museum_id == museum_id)).all()]
+
+@app.get("/api/museum/{token}")
+def public_museum(token: str):
+    with SessionLocal() as db:
+        museum = db.scalar(select(Museum).where(Museum.access_token == token))
+        if not museum: raise HTTPException(404, "Muzey topilmadi")
+        exhibits = db.scalars(select(Exhibit).where(Exhibit.museum_id == museum.id)).all()
+        return {"museum": pack_museum(museum), "exhibits": [pack_exhibit(x) for x in exhibits]}
+
+@app.get("/api/museum-media/{exhibit_id}")
+def museum_media(exhibit_id: str):
+    with SessionLocal() as db:
+        item = db.get(Exhibit, exhibit_id)
+        if not item or not item.data or not item.content_type: raise HTTPException(404, "Media topilmadi")
+        return Response(content=item.data, media_type=item.content_type, headers={"Cache-Control": "public, max-age=86400"})
