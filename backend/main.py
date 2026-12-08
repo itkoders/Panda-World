@@ -257,6 +257,36 @@ def respond_to_invitation(token: str, payload: RSVPIn):
         db.commit()
         return {"ok": True, "status": response.status, "message": "Javobingiz saqlandi. Rahmat!"}
 
+@app.get("/api/invitations/{invitation_id}/responses")
+def invitation_responses(invitation_id: str, x_telegram_init_data: str | None = Header(default=None)):
+    owner_id = telegram_user_id(x_telegram_init_data)
+    with SessionLocal() as db:
+        invitation = db.scalar(select(Invitation).where(
+            Invitation.id == invitation_id,
+            Invitation.owner_telegram_id == owner_id,
+        ))
+        if not invitation:
+            raise HTTPException(404, "Taklifnoma topilmadi")
+        guests = db.scalars(select(Guest).where(Guest.invitation_id == invitation_id)).all()
+        result = []
+        for guest in guests:
+            response = db.scalar(select(GuestResponse).where(GuestResponse.guest_id == guest.id))
+            result.append({
+                "name": guest.name,
+                "status": response.status if response else "pending",
+                "note": response.note if response else "",
+                "updated_at": response.updated_at.isoformat() if response and response.updated_at else None,
+            })
+        return {
+            "invitation": pack(invitation),
+            "total": len(result),
+            "yes": sum(1 for x in result if x["status"] == "yes"),
+            "maybe": sum(1 for x in result if x["status"] == "maybe"),
+            "no": sum(1 for x in result if x["status"] == "no"),
+            "pending": sum(1 for x in result if x["status"] == "pending"),
+            "guests": result,
+        }
+
 @app.post("/api/invitations/{invitation_id}/media", status_code=201)
 async def upload_media(
     invitation_id: str,
