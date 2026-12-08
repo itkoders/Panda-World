@@ -53,6 +53,14 @@ class Guest(Base):
     name: Mapped[str] = mapped_column(String(120))
     token: Mapped[str] = mapped_column(String(40), unique=True, index=True, default=lambda: uuid4().hex)
 
+class GuestResponse(Base):
+    __tablename__ = "guest_responses"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
+    guest_id: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    note: Mapped[str] = mapped_column(String(500), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
 class Media(Base):
     __tablename__ = "media"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
@@ -129,6 +137,10 @@ class InvitationIn(BaseModel):
 
 class GuestIn(BaseModel):
     names: list[str] = Field(min_length=1, max_length=200)
+
+class RSVPIn(BaseModel):
+    status: str = Field(pattern="^(yes|no|maybe)$")
+    note: str = Field(default="", max_length=500)
 
 def telegram_user_id(init_data: str | None) -> str:
     # Never expose shared demo data on the public production API.
@@ -228,6 +240,22 @@ def get_guest_invitation(token: str):
         if not invitation:
             raise HTTPException(404, "Taklifnoma topilmadi")
         return {"guest_name": guest.name, "invitation": pack(invitation)}
+
+@app.post("/api/guest/{token}/rsvp")
+def respond_to_invitation(token: str, payload: RSVPIn):
+    with SessionLocal() as db:
+        guest = db.scalar(select(Guest).where(Guest.token == token))
+        if not guest:
+            raise HTTPException(404, "Mehmon havolasi topilmadi")
+        response = db.scalar(select(GuestResponse).where(GuestResponse.guest_id == guest.id))
+        if response is None:
+            response = GuestResponse(guest_id=guest.id)
+            db.add(response)
+        response.status = payload.status
+        response.note = payload.note.strip()
+        response.updated_at = datetime.utcnow()
+        db.commit()
+        return {"ok": True, "status": response.status, "message": "Javobingiz saqlandi. Rahmat!"}
 
 @app.post("/api/invitations/{invitation_id}/media", status_code=201)
 async def upload_media(
