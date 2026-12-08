@@ -5,6 +5,7 @@ services:
     plan: free
     region: frankfurt
     dockerfilePath: ./Dockerfile
+    staticPublishPath: public
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
