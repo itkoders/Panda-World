@@ -1,23 +1,31 @@
+import hashlib
+import hmac
 import os
+from datetime import datetime, timezone
 from pathlib import Path
-from datetime import datetime
+from urllib.parse import parse_qsl
 from uuid import uuid4
-from fastapi import FastAPI, HTTPException, UploadFile, File
+
+from fastapi import FastAPI, HTTPException, UploadFile, File, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import create_engine, String, DateTime, select
+from sqlalchemy import create_engine, String, DateTime, LargeBinary, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 BASE_DIR = Path(__file__).resolve().parent
-UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", BASE_DIR / "uploads"))
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'panda_world.db'}")
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg://", 1)
 elif DATABASE_URL.startswith("postgresql://") and "+psycopg" not in DATABASE_URL:
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {})
+
+engine = create_engine(
+    DATABASE_URL,
+    pool_pre_ping=True,
+    pool_recycle=300,
+    connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {},
+)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 class Base(DeclarativeBase):
@@ -26,7 +34,7 @@ class Base(DeclarativeBase):
 class Invitation(Base):
     __tablename__ = "invitations"
     id: Mapped[str] = mapped_column(String(12), primary_key=True, default=lambda: uuid4().hex[:8])
-    owner_telegram_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    owner_telegram_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     event_type: Mapped[str] = mapped_column(String(80), default="To‘y")
     theme: Mapped[str] = mapped_column(String(80), default="Winter Love")
     title: Mapped[str] = mapped_column(String(160))
@@ -35,17 +43,34 @@ class Invitation(Base):
     place: Mapped[str] = mapped_column(String(300), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
-class BaseGuest(Base):
+class Guest(Base):
     __tablename__ = "guests"
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
     invitation_id: Mapped[str] = mapped_column(String(12), index=True)
     name: Mapped[str] = mapped_column(String(120))
-    token: Mapped[str] = mapped_column(String(40), unique=True, index=True, default=lambda: uuid4().hex[:16])
+    token: Mapped[str] = mapped_column(String(40), unique=True, index=True, default=lambda: uuid4().hex)
+
+class Media(Base):
+    __tablename__ = "media"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid4().hex)
+    invitation_id: Mapped[str] = mapped_column(String(12), index=True)
+    filename: Mapped[str] = mapped_column(String(180))
+    content_type: Mapped[str] = mapped_column(String(80))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 Base.metadata.create_all(engine)
-app = FastAPI(title="Panda World API", version="0.1.0")
-app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "*").split(","), allow_methods=["*"], allow_headers=["*"])
-app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+
+app = FastAPI(title="Panda World API", version="1.0.0")
+origins = [x.strip() for x in os.getenv("CORS_ORIGINS", "https://panda-world.onrender.com").split(",") if x.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins or ["https://panda-world.onrender.com"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Telegram-Init-Data"],
+)
+UPLOAD_LIMIT = 10 * 1024 * 1024
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 
 class InvitationIn(BaseModel):
     event_type: str = Field(default="To‘y", max_length=80)
@@ -54,50 +79,95 @@ class InvitationIn(BaseModel):
     names: str = Field(default="", max_length=160)
     event_date: str = Field(default="", max_length=40)
     place: str = Field(default="", max_length=300)
-    owner_telegram_id: str | None = None
 
 class GuestIn(BaseModel):
     names: list[str] = Field(min_length=1, max_length=200)
 
-def pack(item):
-    return {"id": item.id, "event_type": item.event_type, "theme": item.theme, "title": item.title, "names": item.names, "event_date": item.event_date, "place": item.place, "created_at": item.created_at.isoformat()}
+def telegram_user_id(init_data: str | None) -> str:
+    # Before the bot token is configured, the API remains in shared demo mode.
+    # Set BOT_TOKEN in Render before inviting real users.
+    if not BOT_TOKEN:
+        return "demo"
+    if not init_data:
+        raise HTTPException(401, "Telegram orqali qayta kiring")
+    try:
+        pairs = dict(parse_qsl(init_data, keep_blank_values=True))
+        received_hash = pairs.pop("hash", "")
+        auth_date = int(pairs.get("auth_date", "0"))
+        if not received_hash or abs(datetime.now(timezone.utc).timestamp() - auth_date) > 86400:
+            raise ValueError("expired")
+        data_check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        expected = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, received_hash):
+            raise ValueError("signature")
+        import json
+        user = json.loads(pairs["user"])
+        return str(user["id"])
+    except Exception:
+        raise HTTPException(401, "Telegram tasdiqlash ma’lumoti noto‘g‘ri yoki eskirgan")
+
+def pack(item: Invitation):
+    return {
+        "id": item.id, "event_type": item.event_type, "theme": item.theme,
+        "title": item.title, "names": item.names, "event_date": item.event_date,
+        "place": item.place, "created_at": item.created_at.isoformat(),
+    }
+
+@app.get("/")
+def root():
+    return {"service": "Panda World API", "docs": "/docs", "health": "/api/health"}
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "service": "panda-world-api"}
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return {"ok": True, "database": "connected", "service": "panda-world-api"}
+    except Exception as exc:
+        raise HTTPException(503, f"Database connection failed: {type(exc).__name__}")
 
 @app.post("/api/invitations", status_code=201)
-def create_invitation(payload: InvitationIn):
+def create_invitation(payload: InvitationIn, x_telegram_init_data: str | None = Header(default=None)):
+    owner_id = telegram_user_id(x_telegram_init_data)
     with SessionLocal() as db:
-        item = Invitation(**payload.model_dump())
-        db.add(item); db.commit(); db.refresh(item)
+        item = Invitation(owner_telegram_id=owner_id, **payload.model_dump())
+        db.add(item)
+        db.commit()
+        db.refresh(item)
         return pack(item)
 
 @app.get("/api/invitations")
-def list_invitations(owner_telegram_id: str | None = None):
+def list_invitations(x_telegram_init_data: str | None = Header(default=None)):
+    owner_id = telegram_user_id(x_telegram_init_data)
     with SessionLocal() as db:
-        query = select(Invitation).order_by(Invitation.created_at.desc())
-        if owner_telegram_id:
-            query = query.where(Invitation.owner_telegram_id == owner_telegram_id)
+        query = select(Invitation).where(Invitation.owner_telegram_id == owner_id).order_by(Invitation.created_at.desc())
         return [pack(x) for x in db.scalars(query).all()]
 
 @app.get("/api/invitations/{invitation_id}")
-def get_invitation(invitation_id: str):
+def get_invitation(invitation_id: str, x_telegram_init_data: str | None = Header(default=None)):
+    owner_id = telegram_user_id(x_telegram_init_data)
     with SessionLocal() as db:
-        item = db.get(Invitation, invitation_id)
-        if not item: raise HTTPException(404, "Taklifnoma topilmadi")
+        item = db.scalar(select(Invitation).where(Invitation.id == invitation_id, Invitation.owner_telegram_id == owner_id))
+        if not item:
+            raise HTTPException(404, "Taklifnoma topilmadi")
         return pack(item)
 
 @app.post("/api/invitations/{invitation_id}/guests", status_code=201)
-def create_guests(invitation_id: str, payload: GuestIn):
+def create_guests(invitation_id: str, payload: GuestIn, x_telegram_init_data: str | None = Header(default=None)):
+    owner_id = telegram_user_id(x_telegram_init_data)
     with SessionLocal() as db:
-        if not db.get(Invitation, invitation_id): raise HTTPException(404, "Taklifnoma topilmadi")
+        invitation = db.scalar(select(Invitation).where(Invitation.id == invitation_id, Invitation.owner_telegram_id == owner_id))
+        if not invitation:
+            raise HTTPException(404, "Taklifnoma topilmadi")
         created = []
         for name in payload.names:
-            clean = name.strip()
-            if not clean: continue
-            guest = BaseGuest(invitation_id=invitation_id, name=clean)
-            db.add(guest); db.flush()
+            clean = name.strip()[:120]
+            if not clean:
+                continue
+            guest = Guest(invitation_id=invitation_id, name=clean)
+            db.add(guest)
+            db.flush()
             created.append({"name": guest.name, "token": guest.token})
         db.commit()
         return created
@@ -105,24 +175,46 @@ def create_guests(invitation_id: str, payload: GuestIn):
 @app.get("/api/guest/{token}")
 def get_guest_invitation(token: str):
     with SessionLocal() as db:
-        guest = db.scalar(select(BaseGuest).where(BaseGuest.token == token))
-        if not guest: raise HTTPException(404, "Mehmon havolasi topilmadi")
+        guest = db.scalar(select(Guest).where(Guest.token == token))
+        if not guest:
+            raise HTTPException(404, "Mehmon havolasi topilmadi")
         invitation = db.get(Invitation, guest.invitation_id)
+        if not invitation:
+            raise HTTPException(404, "Taklifnoma topilmadi")
         return {"guest_name": guest.name, "invitation": pack(invitation)}
 
-@app.post("/api/uploads", status_code=201)
-async def upload_media(file: UploadFile = File(...)):
+@app.post("/api/invitations/{invitation_id}/media", status_code=201)
+async def upload_media(
+    invitation_id: str,
+    file: UploadFile = File(...),
+    x_telegram_init_data: str | None = Header(default=None),
+):
+    owner_id = telegram_user_id(x_telegram_init_data)
     allowed = {"image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"}
-    if file.content_type not in allowed: raise HTTPException(415, "Faqat JPG, PNG, WEBP yoki MP4/WEBM fayl yuklash mumkin")
-    suffix = Path(file.filename or "").suffix.lower()[:10]
-    filename = f"{uuid4().hex}{suffix}"
-    destination = UPLOAD_DIR / filename
-    size = 0
-    with destination.open("wb") as output:
-        while chunk := await file.read(1024 * 1024):
-            size += len(chunk)
-            if size > 50 * 1024 * 1024:
-                destination.unlink(missing_ok=True)
-                raise HTTPException(413, "Fayl hajmi 50 MB dan oshmasin")
-            output.write(chunk)
-    return {"filename": filename, "url": f"/uploads/{filename}", "size": size}
+    if file.content_type not in allowed:
+        raise HTTPException(415, "Faqat JPG, PNG, WEBP yoki MP4/WEBM fayl yuklash mumkin")
+    data = await file.read(UPLOAD_LIMIT + 1)
+    if len(data) > UPLOAD_LIMIT:
+        raise HTTPException(413, "Fayl hajmi 10 MB dan oshmasin")
+    with SessionLocal() as db:
+        invitation = db.scalar(select(Invitation).where(Invitation.id == invitation_id, Invitation.owner_telegram_id == owner_id))
+        if not invitation:
+            raise HTTPException(404, "Taklifnoma topilmadi")
+        media = Media(
+            invitation_id=invitation_id,
+            filename=(file.filename or "media")[:180],
+            content_type=file.content_type,
+            data=data,
+        )
+        db.add(media)
+        db.commit()
+        db.refresh(media)
+        return {"id": media.id, "url": f"/api/media/{media.id}", "filename": media.filename}
+
+@app.get("/api/media/{media_id}")
+def get_media(media_id: str):
+    with SessionLocal() as db:
+        media = db.get(Media, media_id)
+        if not media:
+            raise HTTPException(404, "Media topilmadi")
+        return Response(content=media.data, media_type=media.content_type, headers={"Cache-Control": "public, max-age=86400"})
