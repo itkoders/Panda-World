@@ -4,6 +4,8 @@ Panda World — Telegram Mini App orqali ishlaydigan 3D interaktiv taklifnoma va
 
 ## 3D taklifnoma
 - Three.js yordamida yaratilgan 3D marosim zali: pol, ustunlar, bezaklar, gullar va yumshoq yorug‘lik.
+- 6 xil 3D panda ko‘rinishi: klassik, qishki (sharf va qalpoq), qirollik (toj va yopinchiq), bayram (konus qalpoq), to‘y (nafис bezak) va sayohatchi (shlyapa va ryukzak).
+- Tanlangan panda uslubi taklifnomaga saqlanadi va mehmon havolasida ham aynan shu ko‘rinishda ochiladi.
 - Geometriyalardan yig‘ilgan 3D panda: bosh, quloq, ko‘z, tana va oyoq-qo‘llar animatsiyasi.
 - Pandaga bosilganda salomlashish animatsiyasi; sensorli ekran bilan sahna ko‘rinishini burish.
 - Taklifnoma yaratish: tadbir turi, zal uslubi, sarlavha, ismlar, sana, vaqt va manzil.
